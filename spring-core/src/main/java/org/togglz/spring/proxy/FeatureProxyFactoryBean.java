@@ -4,6 +4,7 @@ import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.FactoryBeanNotInitializedException;
 import org.springframework.beans.factory.InitializingBean;
 import org.togglz.core.Feature;
+import org.togglz.core.manager.FeatureManager;
 import org.togglz.core.proxy.FeatureProxyInvocationHandler;
 import org.togglz.core.util.Validate;
 
@@ -29,6 +30,12 @@ import java.util.HashSet;
  * &lt;/bean&gt;
  * </pre>
  *
+ * <p>
+ * By default the proxy looks up the {@link FeatureManager} from the {@link org.togglz.core.context.FeatureContext} each
+ * time it is invoked. Set the optional <code>featureManager</code> property to use a specific {@link FeatureManager}
+ * instead, for example when the proxy is called while the Spring context is still starting up.
+ * </p>
+ *
  * @author Christian Kaltepoth
  */
 public class FeatureProxyFactoryBean implements FactoryBean<Object>, InitializingBean {
@@ -40,6 +47,8 @@ public class FeatureProxyFactoryBean implements FactoryBean<Object>, Initializin
     private Object inactive;
 
     private Class<?> proxyType;
+
+    private FeatureManager featureManager;
 
     private boolean initialized = false;
 
@@ -64,7 +73,9 @@ public class FeatureProxyFactoryBean implements FactoryBean<Object>, Initializin
         }
 
         // create the invocation handler that switches between implementations
-        FeatureProxyInvocationHandler proxy = new FeatureProxyInvocationHandler(feature, active, inactive);
+        FeatureProxyInvocationHandler proxy = featureManager == null
+                ? new FeatureProxyInvocationHandler(feature, active, inactive)
+                : new FeatureProxyInvocationHandler(feature, active, inactive, featureManager);
 
         // obtain the interface for which to create the proxy
         Class<?> proxyType = getEffectiveProxyType();
@@ -149,6 +160,14 @@ public class FeatureProxyFactoryBean implements FactoryBean<Object>, Initializin
 
     public void setProxyType(Class<?> proxyType) {
         this.proxyType = proxyType;
+    }
+
+    public FeatureManager getFeatureManager() {
+        return featureManager;
+    }
+
+    public void setFeatureManager(FeatureManager featureManager) {
+        this.featureManager = featureManager;
     }
 
 }
