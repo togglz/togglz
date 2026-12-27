@@ -22,6 +22,7 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.times;
 
@@ -127,6 +128,35 @@ class CachingStateRepositoryTest {
         Mockito.verify(delegate, times(2)).getFeatureState(DummyFeature.TEST);
         Mockito.verify(delegate).setFeatureState(Mockito.any(FeatureState.class));
         Mockito.verifyNoMoreInteractions(delegate);
+    }
+
+    @Test
+    void modifyingReturnedStateDoesNotModifyCachedState() {
+        StateRepository repository = new CachingStateRepository(delegate, 0);
+        repository.getFeatureState(DummyFeature.TEST); // fill the cache
+
+        FeatureState returned = repository.getFeatureState(DummyFeature.TEST);
+        returned.setEnabled(false);
+        returned.setStrategyId("username");
+        returned.setParameter("users", "john");
+
+        FeatureState cached = repository.getFeatureState(DummyFeature.TEST);
+        assertTrue(cached.isEnabled());
+        assertNull(cached.getStrategyId());
+        assertTrue(cached.getParameterNames().isEmpty());
+        Mockito.verify(delegate).getFeatureState(DummyFeature.TEST);
+    }
+
+    @Test
+    void failedUpdateDoesNotModifyCachedState() {
+        StateRepository repository = new CachingStateRepository(delegate, 0);
+        repository.getFeatureState(DummyFeature.TEST); // fill the cache
+        Mockito.doThrow(new IllegalStateException("update failed")).when(delegate).setFeatureState(Mockito.any());
+
+        FeatureState update = repository.getFeatureState(DummyFeature.TEST).setEnabled(false);
+        assertThrows(IllegalStateException.class, () -> repository.setFeatureState(update));
+
+        assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
     }
 
     @Test
