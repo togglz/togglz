@@ -18,6 +18,7 @@ package org.togglz.spring.repository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.context.ApplicationEvent;
@@ -25,8 +26,13 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.togglz.core.Feature;
 import org.togglz.core.repository.FeatureState;
 import org.togglz.core.repository.StateRepository;
+import org.togglz.core.repository.cache.CachingStateRepository;
+import org.togglz.core.repository.mem.InMemoryStateRepository;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -80,6 +86,25 @@ class ApplicationEventPublisherRepositoryTest {
         verify(delegate).setFeatureState(newFeatureState);
         verify(mockApplicationEventPublisher).publishEvent(any(FeatureStateChangedEvent.class));
         verifyNoMoreInteractions(delegate);
+
+    }
+
+    @Test
+    void eventContainsPreviousStateWhenDelegateIsCached() {
+
+        StateRepository cache = new CachingStateRepository(new InMemoryStateRepository());
+        StateRepository repository = new ApplicationEventPublisherRepository(cache, mockApplicationEventPublisher);
+        repository.setFeatureState(new FeatureState(DummyFeature.TEST, false));
+        repository.getFeatureState(DummyFeature.TEST); // fill the cache
+        clearInvocations(mockApplicationEventPublisher);
+
+        FeatureState featureState = repository.getFeatureState(DummyFeature.TEST);
+        repository.setFeatureState(featureState.setEnabled(true));
+
+        ArgumentCaptor<FeatureStateChangedEvent> event = ArgumentCaptor.forClass(FeatureStateChangedEvent.class);
+        verify(mockApplicationEventPublisher).publishEvent(event.capture());
+        assertFalse(event.getValue().getPreviousFeatureState().isEnabled());
+        assertTrue(event.getValue().getFeatureState().isEnabled());
 
     }
 

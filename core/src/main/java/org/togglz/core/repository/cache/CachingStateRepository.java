@@ -178,8 +178,11 @@ public class CachingStateRepository implements StateRepository {
             this.ttl = ttl;
         }
 
+        /**
+         * Returns a copy, because callers may modify the state they receive
+         */
         public FeatureState getState() {
-            return state;
+            return FeatureState.copyOf(state);
         }
 
         public boolean isExpired() {
