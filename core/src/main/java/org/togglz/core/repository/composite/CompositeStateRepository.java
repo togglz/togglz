@@ -2,8 +2,11 @@ package org.togglz.core.repository.composite;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.togglz.core.Feature;
 import org.togglz.core.repository.FeatureState;
@@ -79,6 +82,39 @@ public class CompositeStateRepository implements StateRepository {
         }
         
         return null;
+    }
+
+    /**
+     * Returns the first non-null state of every feature as determined by the current iteration order. Each repository is
+     * asked once, in bulk, for the features the repositories before it had no state for. A feature that a repository
+     * leaves out of its result is left out of this result too, so that {@link #getFeatureState(Feature)} reports its error.
+     *
+     * @see #setIterationOrder(RepositorySelector)
+     */
+    @Override
+    public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
+
+        Map<Feature, FeatureState> states = new HashMap<>();
+        List<Feature> unresolved = new ArrayList<>(features);
+
+        for (StateRepository repository : iterationOrder.getSelected(repositories)) {
+            Map<Feature, FeatureState> found = repository.getFeatureStates(unresolved);
+            List<Feature> stillUnresolved = new ArrayList<>();
+            for (Feature feature : unresolved) {
+                FeatureState featureState = found.get(feature);
+                if (featureState != null) {
+                    states.put(feature, featureState);
+                } else if (found.containsKey(feature)) {
+                    stillUnresolved.add(feature);
+                }
+            }
+            unresolved = stillUnresolved;
+        }
+
+        for (Feature feature : unresolved) {
+            states.put(feature, null);
+        }
+        return states;
     }
 
     /**

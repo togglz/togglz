@@ -1,6 +1,9 @@
 
 package org.togglz.spring.repository;
 
+import java.util.Collection;
+import java.util.Map;
+
 import org.springframework.context.ApplicationEventPublisher;
 import org.togglz.core.Feature;
 import org.togglz.core.repository.FeatureState;
@@ -32,6 +35,11 @@ public class ApplicationEventPublisherRepository implements StateRepository {
     @Override
     public FeatureState getFeatureState(Feature feature) {
         return delegate.getFeatureState(feature);
+    }
+
+    @Override
+    public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
+        return delegate.getFeatureStates(features);
     }
 
     @Override
