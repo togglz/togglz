@@ -338,7 +338,7 @@ abstract class JDBCStateRepositoryTest {
         return s.replace("%TABLE%", tableName);
     }
 
-    private enum TestFeature implements Feature {
+    enum TestFeature implements Feature {
         F1,
         F2,
         F3

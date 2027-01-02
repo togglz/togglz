@@ -11,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
@@ -215,7 +216,8 @@ public class JDBCStateRepository implements StateRepository {
     /**
      * Reads the state of all supplied features with one query per 1000 features. A feature whose
      * strategy parameters cannot be deserialized is left out of the returned map, so that {@link #getFeatureState(Feature)}
-     * can report the error for that feature alone.
+     * can report the error for that feature alone. If the database matches a row whose name differs from the requested one
+     * (for example because it ignores case), all features without a state are left out, as any of them may own that row.
      */
     @Override
     public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
@@ -230,6 +232,7 @@ public class JDBCStateRepository implements StateRepository {
 
         Map<String, List<Feature>> featuresByName = states.keySet().stream().collect(Collectors.groupingBy(Feature::name));
         List<String> names = new ArrayList<>(featuresByName.keySet());
+        boolean unknownNameFound = false;
 
         try (Connection connection = dataSource.getConnection()) {
             for (int from = 0; from < names.size(); from += MAX_NAMES_PER_QUERY) {
@@ -244,7 +247,9 @@ public class JDBCStateRepository implements StateRepository {
                     }
                     try (ResultSet resultSet = statement.executeQuery()) {
                         while (resultSet.next()) {
-                            for (Feature feature : featuresByName.getOrDefault(resultSet.getString(Columns.FEATURE_NAME), List.of())) {
+                            List<Feature> matches = featuresByName.getOrDefault(resultSet.getString(Columns.FEATURE_NAME), List.of());
+                            unknownNameFound |= matches.isEmpty();
+                            for (Feature feature : matches) {
                                 try {
                                     states.put(feature, toFeatureState(feature, resultSet));
                                 } catch (RuntimeException e) {
@@ -260,6 +265,9 @@ public class JDBCStateRepository implements StateRepository {
             throw new IllegalStateException("Failed to fetch the features' states from the database", e);
         }
 
+        if (unknownNameFound) {
+            states.values().removeIf(Objects::isNull);
+        }
         return states;
     }
 
