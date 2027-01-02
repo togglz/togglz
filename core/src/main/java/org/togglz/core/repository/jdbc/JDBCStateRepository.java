@@ -4,8 +4,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.stream.Collectors;
 
 import javax.sql.DataSource;
 
@@ -62,6 +68,12 @@ import org.togglz.core.util.Strings;
  *
  */
 public class JDBCStateRepository implements StateRepository {
+
+    /**
+     * The most feature names {@link #getFeatureStates(Collection)} puts in one <code>IN</code> list. Oracle accepts at most
+     * 1000.
+     */
+    private static final int MAX_NAMES_PER_QUERY = 1000;
 
     protected final DataSource dataSource;
 
@@ -178,25 +190,7 @@ public class JDBCStateRepository implements StateRepository {
                     try {
 
                         if (resultSet.next()) {
-
-                            boolean enabled = resultSet.getInt(Columns.FEATURE_ENABLED) > 0;
-                            FeatureState state = new FeatureState(feature, enabled);
-
-                            String strategyId = resultSet.getString(Columns.STRATEGY_ID);
-                            if (Strings.isNotBlank(strategyId)) {
-                                state.setStrategyId(strategyId.trim());
-                            }
-
-                            String paramData = resultSet.getString(Columns.STRATEGY_PARAMS);
-                            if (Strings.isNotBlank(paramData)) {
-                                Map<String, String> params = serializer.deserialize(paramData);
-                                for (Entry<String, String> param : params.entrySet()) {
-                                    state.setParameter(param.getKey(), param.getValue());
-                                }
-                            }
-
-                            return state;
-
+                            return toFeatureState(feature, resultSet);
                         }
 
                     } finally {
@@ -216,6 +210,78 @@ public class JDBCStateRepository implements StateRepository {
         }
 
         return null;
+    }
+
+    /**
+     * Reads the state of all supplied features with one query per 1000 features. A feature whose
+     * strategy parameters cannot be deserialized is left out of the returned map, so that {@link #getFeatureState(Feature)}
+     * can report the error for that feature alone.
+     */
+    @Override
+    public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
+
+        Map<Feature, FeatureState> states = new HashMap<>();
+        for (Feature feature : features) {
+            states.put(feature, null);
+        }
+        if (states.isEmpty()) {
+            return states;
+        }
+
+        Map<String, List<Feature>> featuresByName = states.keySet().stream().collect(Collectors.groupingBy(Feature::name));
+        List<String> names = new ArrayList<>(featuresByName.keySet());
+
+        try (Connection connection = dataSource.getConnection()) {
+            for (int from = 0; from < names.size(); from += MAX_NAMES_PER_QUERY) {
+
+                List<String> batch = names.subList(from, Math.min(from + MAX_NAMES_PER_QUERY, names.size()));
+                String sql = "SELECT FEATURE_NAME, FEATURE_ENABLED, STRATEGY_ID, STRATEGY_PARAMS FROM %TABLE% WHERE FEATURE_NAME IN ("
+                        + String.join(",", Collections.nCopies(batch.size(), "?")) + ")";
+
+                try (PreparedStatement statement = connection.prepareStatement(insertTableName(sql))) {
+                    for (int i = 0; i < batch.size(); i++) {
+                        statement.setString(i + 1, batch.get(i));
+                    }
+                    try (ResultSet resultSet = statement.executeQuery()) {
+                        while (resultSet.next()) {
+                            for (Feature feature : featuresByName.getOrDefault(resultSet.getString(Columns.FEATURE_NAME), List.of())) {
+                                try {
+                                    states.put(feature, toFeatureState(feature, resultSet));
+                                } catch (RuntimeException e) {
+                                    states.remove(feature);
+                                }
+                            }
+                        }
+                    }
+                }
+
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to fetch the features' states from the database", e);
+        }
+
+        return states;
+    }
+
+    private FeatureState toFeatureState(Feature feature, ResultSet resultSet) throws SQLException {
+
+        boolean enabled = resultSet.getInt(Columns.FEATURE_ENABLED) > 0;
+        FeatureState state = new FeatureState(feature, enabled);
+
+        String strategyId = resultSet.getString(Columns.STRATEGY_ID);
+        if (Strings.isNotBlank(strategyId)) {
+            state.setStrategyId(strategyId.trim());
+        }
+
+        String paramData = resultSet.getString(Columns.STRATEGY_PARAMS);
+        if (Strings.isNotBlank(paramData)) {
+            Map<String, String> params = serializer.deserialize(paramData);
+            for (Entry<String, String> param : params.entrySet()) {
+                state.setParameter(param.getKey(), param.getValue());
+            }
+        }
+
+        return state;
     }
 
     @Override
