@@ -1,5 +1,8 @@
 package org.togglz.core.logging;
 
+import java.util.Collection;
+import java.util.Map;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.togglz.core.Feature;
@@ -58,6 +61,11 @@ public class LoggingStateRepository implements StateRepository {
     @Override
     public FeatureState getFeatureState(Feature feature) {
         return delegate.getFeatureState(feature);
+    }
+
+    @Override
+    public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
+        return delegate.getFeatureStates(features);
     }
 
     @Override

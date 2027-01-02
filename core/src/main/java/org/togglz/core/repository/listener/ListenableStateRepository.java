@@ -5,7 +5,9 @@ import org.togglz.core.repository.FeatureState;
 import org.togglz.core.repository.StateRepository;
 import org.togglz.core.util.Weighted;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public class ListenableStateRepository implements StateRepository {
@@ -29,6 +31,11 @@ public class ListenableStateRepository implements StateRepository {
     @Override
     public FeatureState getFeatureState(final Feature feature) {
         return delegate.getFeatureState(feature);
+    }
+
+    @Override
+    public Map<Feature, FeatureState> getFeatureStates(Collection<? extends Feature> features) {
+        return delegate.getFeatureStates(features);
     }
 
     @Override

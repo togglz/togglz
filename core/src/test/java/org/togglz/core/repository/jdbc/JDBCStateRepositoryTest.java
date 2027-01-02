@@ -7,12 +7,16 @@ import org.togglz.core.Feature;
 import org.togglz.core.repository.FeatureState;
 import org.togglz.core.repository.util.DefaultMapSerializer;
 import org.togglz.core.util.DbUtils;
+import org.togglz.core.util.NamedFeature;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -219,6 +223,71 @@ abstract class JDBCStateRepositoryTest {
 		 */
     }
 
+    @Test
+    void testShouldReadSeveralStatesWithOneConnection() throws SQLException {
+
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('F1', 1, 'myStrategy', 'param23=foobar')"));
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('F2', 0, '  ', NULL)"));
+        DataSource spyedDataSource = Mockito.spy(dataSource);
+        repository = createRepository(spyedDataSource);
+        Mockito.clearInvocations(spyedDataSource);
+        NamedFeature named = new NamedFeature("F1");
+
+        Map<Feature, FeatureState> states = repository.getFeatureStates(List.of(TestFeature.F1, TestFeature.F2, TestFeature.F3, named));
+
+        Mockito.verify(spyedDataSource, Mockito.times(1)).getConnection();
+        assertEquals(4, states.size());
+        FeatureState f1 = states.get(TestFeature.F1);
+        assertTrue(f1.isEnabled());
+        assertEquals("myStrategy", f1.getStrategyId());
+        assertEquals("foobar", f1.getParameter("param23"));
+        assertEquals(TestFeature.F1, f1.getFeature());
+        FeatureState f2 = states.get(TestFeature.F2);
+        assertFalse(f2.isEnabled());
+        assertNull(f2.getStrategyId());
+        assertTrue(f2.getParameterNames().isEmpty());
+        assertTrue(states.containsKey(TestFeature.F3));
+        assertNull(states.get(TestFeature.F3));
+        assertEquals(named, states.get(named).getFeature());
+        assertEquals("foobar", states.get(named).getParameter("param23"));
+    }
+
+    @Test
+    void testShouldLeaveOutOnlyTheFeatureWithMalformedParameters() {
+
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('F1', 1, 'myStrategy', 'param=\\uZZZZ')"));
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('F2', 1, NULL, NULL)"));
+
+        Map<Feature, FeatureState> states = repository.getFeatureStates(List.of(TestFeature.F1, TestFeature.F2));
+
+        assertFalse(states.containsKey(TestFeature.F1));
+        assertTrue(states.get(TestFeature.F2).isEnabled());
+        assertThrows(IllegalArgumentException.class, () -> repository.getFeatureState(TestFeature.F1));
+    }
+
+    @Test
+    void testShouldReadNoStatesForNoFeatures() {
+        assertTrue(repository.getFeatureStates(List.of()).isEmpty());
+    }
+
+    @Test
+    void testShouldSplitLongFeatureListsIntoSeveralQueries() {
+
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('N0', 1, NULL, NULL)"));
+        update(dataSource, substitute("INSERT INTO %TABLE% VALUES ('N1500', 0, NULL, NULL)"));
+        List<Feature> features = new ArrayList<>();
+        for (int i = 0; i < 2001; i++) {
+            features.add(new NamedFeature("N" + i));
+        }
+
+        Map<Feature, FeatureState> states = repository.getFeatureStates(features);
+
+        assertEquals(2001, states.size());
+        assertTrue(states.get(features.get(0)).isEnabled());
+        assertFalse(states.get(features.get(1500)).isEnabled());
+        assertNull(states.get(features.get(2000)));
+    }
+
     Object query(DataSource dataSource, String sql) {
         try {
             Connection connection = dataSource.getConnection();
@@ -269,7 +338,9 @@ abstract class JDBCStateRepositoryTest {
         return s.replace("%TABLE%", tableName);
     }
 
-    private enum TestFeature implements Feature {
-        F1
+    enum TestFeature implements Feature {
+        F1,
+        F2,
+        F3
     }
 }
