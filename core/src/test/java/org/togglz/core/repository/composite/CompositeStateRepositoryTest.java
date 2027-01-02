@@ -1,5 +1,6 @@
 package org.togglz.core.repository.composite;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -138,7 +139,7 @@ class CompositeStateRepositoryTest {
         crepo = new CompositeStateRepository(repo1, repo2);
         repo2.setFeatureState(new FeatureState(TestFeature.F1, true));
         repo2.setFeatureState(new FeatureState(TestFeature.F2, true));
-        Map<Feature, FeatureState> partial = new java.util.HashMap<>();
+        Map<Feature, FeatureState> partial = new HashMap<>();
         partial.put(TestFeature.F2, null);
         Mockito.doReturn(partial).when(repo1).getFeatureStates(Mockito.anyCollection());
         Mockito.doThrow(new IllegalStateException("broken")).when(repo1).getFeatureState(TestFeature.F1);

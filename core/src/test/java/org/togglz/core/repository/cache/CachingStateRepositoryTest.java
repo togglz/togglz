@@ -24,6 +24,7 @@ import org.togglz.core.repository.mem.InMemoryStateRepository;
 import org.togglz.core.util.NamedFeature;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -253,13 +254,13 @@ class CachingStateRepositoryTest {
             CountDownLatch bothReading = new CountDownLatch(2);
             Mockito.doAnswer(invocation -> {
                 bothReading.countDown();
-                assertTrue(bothReading.await(2, java.util.concurrent.TimeUnit.SECONDS), "the other read is blocked");
+                assertTrue(bothReading.await(2, SECONDS), "the other read is blocked");
                 return invocation.callRealMethod();
             }).when(bulkDelegate).getFeatureState(any());
 
             CompletableFuture<FeatureState> other = CompletableFuture.supplyAsync(() -> repository.getFeatureState(DummyFeature.TEST2));
             assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
-            assertTrue(other.get(5, java.util.concurrent.TimeUnit.SECONDS).isEnabled());
+            assertTrue(other.get(5, SECONDS).isEnabled());
             Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
         }
 
@@ -278,7 +279,7 @@ class CachingStateRepositoryTest {
 
             repository.getFeatureState(DummyFeature.TEST);
             Awaitility.await()
-                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .atMost(1, SECONDS)
                     .untilAsserted(() -> assertFalse(repository.getFeatureState(DummyFeature.TEST).isEnabled()));
 
             assertTrue(repository.getFeatureState(DummyFeature.TEST2).isEnabled());
@@ -329,7 +330,7 @@ class CachingStateRepositoryTest {
 
             readAll(repository);
             Awaitility.await()
-                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .atMost(1, SECONDS)
                     .untilAsserted(() -> assertFalse(repository.getFeatureState(DummyFeature.TEST3).isEnabled()));
 
             Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
@@ -343,7 +344,7 @@ class CachingStateRepositoryTest {
 
         private void awaitAllCached(StateRepository repository) {
             Awaitility.await()
-                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .atMost(1, SECONDS)
                     .untilAsserted(() -> {
                         assertNotNull(repository.getFeatureState(DummyFeature.TEST));
                         assertNotNull(repository.getFeatureState(DummyFeature.TEST2));
