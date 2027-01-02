@@ -3,7 +3,11 @@ package org.togglz.core.repository.cache;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
@@ -22,7 +26,11 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 
 class CachingStateRepositoryTest {
@@ -132,6 +140,196 @@ class CachingStateRepositoryTest {
     @Test
     void shouldFailForNegativeTtl() {
         Assertions.assertThrows(IllegalArgumentException.class, () -> new CachingStateRepository(delegate, -1));
+    }
+
+    @Nested
+    class BulkReloadTest {
+
+        private final StateRepository bulkDelegate = Mockito.spy(new InMemoryStateRepository());
+
+        @BeforeEach
+        void setUp() {
+            bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST, true));
+            bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST2, true));
+            bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST3, true));
+            Mockito.clearInvocations(bulkDelegate);
+        }
+
+        private CachingStateRepository bulkRepository(long ttl) {
+            return bulkRepository(ttl, null);
+        }
+
+        private CachingStateRepository bulkRepository(long ttl, ExecutorService executorService) {
+            CachingStateRepository repository = new CachingStateRepository(bulkDelegate, ttl, executorService);
+            repository.setBulkRefreshEnabled(true);
+            return repository;
+        }
+
+        @Test
+        void bulkRefreshIsDisabledByDefault() {
+            CachingStateRepository repository = new CachingStateRepository(bulkDelegate, 1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+            Mockito.clearInvocations(bulkDelegate);
+            readAll(repository);
+
+            Mockito.verify(bulkDelegate, times(3)).getFeatureState(any());
+            Mockito.verify(bulkDelegate, never()).getFeatureStates(anyCollection());
+        }
+
+        @Test
+        void loadsMissingFeaturesOneByOneAndReloadsExpiredOnesInOneCall() {
+            CachingStateRepository repository = bulkRepository(1000);
+
+            readAll(repository);
+            Mockito.verify(bulkDelegate, times(3)).getFeatureState(any());
+            Mockito.verify(bulkDelegate, never()).getFeatureStates(anyCollection());
+
+            tickClock(Duration.ofMillis(1001));
+            Mockito.clearInvocations(bulkDelegate);
+            bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST2, false));
+            readAll(repository);
+            readAll(repository);
+
+            Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
+            assertFalse(repository.getFeatureState(DummyFeature.TEST2).isEnabled());
+        }
+
+        @Test
+        void reloadOverwritesFeaturesThatLostTheirState() {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+
+            Map<Feature, FeatureState> states = new HashMap<>();
+            states.put(DummyFeature.TEST, new FeatureState(DummyFeature.TEST, true));
+            states.put(DummyFeature.TEST2, null);
+            states.put(DummyFeature.TEST3, new FeatureState(DummyFeature.TEST3, true));
+            Mockito.doReturn(states).when(bulkDelegate).getFeatureStates(anyCollection());
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertNull(repository.getFeatureState(DummyFeature.TEST2));
+        }
+
+        @Test
+        void featureLeftOutOfTheReloadIsLoadedOnItsOwn() {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+
+            Map<Feature, FeatureState> states = new HashMap<>();
+            states.put(DummyFeature.TEST, new FeatureState(DummyFeature.TEST, true));
+            states.put(DummyFeature.TEST3, new FeatureState(DummyFeature.TEST3, true));
+            Mockito.doReturn(states).when(bulkDelegate).getFeatureStates(anyCollection());
+            Mockito.doThrow(new IllegalStateException("broken")).when(bulkDelegate).getFeatureState(DummyFeature.TEST2);
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertThrows(IllegalStateException.class, () -> repository.getFeatureState(DummyFeature.TEST2));
+            assertTrue(repository.getFeatureState(DummyFeature.TEST3).isEnabled());
+            Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
+        }
+
+        @Test
+        void failedBulkReloadFallsBackToSingleReadsForOneTtl() {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+            // with the default bulk method, one broken feature fails the whole bulk read
+            Mockito.doThrow(new IllegalStateException("broken")).when(bulkDelegate).getFeatureState(DummyFeature.TEST2);
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertThrows(IllegalStateException.class, () -> repository.getFeatureState(DummyFeature.TEST2));
+            assertTrue(repository.getFeatureState(DummyFeature.TEST3).isEnabled());
+            Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
+        }
+
+        @Test
+        void asyncLookupKeepsTheCachedStateOfAFeatureLeftOutOfTheReload() {
+            CachingStateRepository repository = bulkRepository(1000, Executors.newFixedThreadPool(2));
+            readAll(repository);
+            awaitAllCached(repository);
+            tickClock(Duration.ofMillis(1001));
+
+            Map<Feature, FeatureState> states = new HashMap<>();
+            states.put(DummyFeature.TEST, new FeatureState(DummyFeature.TEST, false));
+            states.put(DummyFeature.TEST3, new FeatureState(DummyFeature.TEST3, true));
+            Mockito.doReturn(states).when(bulkDelegate).getFeatureStates(anyCollection());
+            Mockito.doThrow(new IllegalStateException("broken")).when(bulkDelegate).getFeatureState(DummyFeature.TEST2);
+
+            repository.getFeatureState(DummyFeature.TEST);
+            Awaitility.await()
+                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertFalse(repository.getFeatureState(DummyFeature.TEST).isEnabled()));
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST2).isEnabled());
+        }
+
+        @Test
+        void updateDuringReloadIsNotOverwrittenByTheReload() {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+
+            // the rows are read, then the feature is updated before the reload stores them
+            Mockito.doAnswer(invocation -> {
+                Object states = invocation.callRealMethod();
+                repository.setFeatureState(new FeatureState(DummyFeature.TEST, false));
+                return states;
+            }).when(bulkDelegate).getFeatureStates(anyCollection());
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertFalse(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+        }
+
+        @Test
+        void clearDuringReloadIsNotOverwrittenByTheReload() {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+
+            Mockito.doAnswer(invocation -> {
+                Object states = invocation.callRealMethod();
+                bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST2, false));
+                repository.clear();
+                return states;
+            }).when(bulkDelegate).getFeatureStates(anyCollection());
+
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertFalse(repository.getFeatureState(DummyFeature.TEST2).isEnabled());
+        }
+
+        @Test
+        void asyncReloadOfSeveralExpiredFeaturesRunsOneBulkLoad() {
+            CachingStateRepository repository = bulkRepository(1000, Executors.newFixedThreadPool(4));
+            readAll(repository);
+            awaitAllCached(repository);
+            tickClock(Duration.ofMillis(1001));
+            Mockito.clearInvocations(bulkDelegate);
+            bulkDelegate.setFeatureState(new FeatureState(DummyFeature.TEST3, false));
+
+            readAll(repository);
+            Awaitility.await()
+                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .untilAsserted(() -> assertFalse(repository.getFeatureState(DummyFeature.TEST3).isEnabled()));
+
+            Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
+        }
+
+        private void readAll(StateRepository repository) {
+            for (Feature feature : List.of(DummyFeature.TEST, DummyFeature.TEST2, DummyFeature.TEST3)) {
+                repository.getFeatureState(feature);
+            }
+        }
+
+        private void awaitAllCached(StateRepository repository) {
+            Awaitility.await()
+                    .atMost(1, java.util.concurrent.TimeUnit.SECONDS)
+                    .untilAsserted(() -> {
+                        assertNotNull(repository.getFeatureState(DummyFeature.TEST));
+                        assertNotNull(repository.getFeatureState(DummyFeature.TEST2));
+                        assertNotNull(repository.getFeatureState(DummyFeature.TEST3));
+                    });
+        }
     }
 
     @Nested
@@ -306,7 +504,8 @@ class CachingStateRepositoryTest {
 
     private enum DummyFeature implements Feature {
         TEST,
-        TEST2
+        TEST2,
+        TEST3
     }
 
     private static void tickClock(Duration tickDuration) {

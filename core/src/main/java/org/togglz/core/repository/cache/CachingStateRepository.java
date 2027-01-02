@@ -1,6 +1,7 @@
 package org.togglz.core.repository.cache;
 
 import java.time.Clock;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -16,6 +17,14 @@ import org.togglz.core.repository.StateRepository;
  * Simple implementation of {@link StateRepository} which adds caching capabilities to an existing repository. You should
  * consider using this class if lookups in your {@link StateRepository} are expensive (like database queries).
  *
+ * <p>
+ * If {@link #setBulkRefreshEnabled(boolean) bulk refresh} is enabled (it is disabled by default), when a cached entry
+ * expires the states of all cached features are refreshed together with one call to
+ * {@link StateRepository#getFeatureStates(java.util.Collection)}, so a repository that supports bulk reads (like
+ * {@link org.togglz.core.repository.jdbc.JDBCStateRepository}) needs one lookup per TTL instead of one per feature. A feature
+ * that isn't cached yet is loaded on its own.
+ * </p>
+ *
  * @author Christian Kaltepoth
  */
 public class CachingStateRepository implements StateRepository {
@@ -27,6 +36,20 @@ public class CachingStateRepository implements StateRepository {
     private final long ttl;
 
     private final Map<Feature, Lock> locks = new ConcurrentHashMap<>();
+
+    private final Object bulkReloadLock = new Object();
+
+    // Guards generation and every write to the cache by a reload
+    private final Object storeLock = new Object();
+
+    // Incremented by every invalidation, so a reload that read the delegate before it doesn't store outdated states
+    private volatile long generation;
+
+    // After a failed bulk read, features are reloaded one at a time until this time, so a feature that fails to load
+    // doesn't fail the others
+    private volatile long bulkReadRetryTime;
+
+    private volatile boolean bulkRefreshEnabled;
 
     private final ExecutorService executorService;
 
@@ -102,6 +125,18 @@ public class CachingStateRepository implements StateRepository {
         this(delegate, ttlTimeUnit.toMillis(ttl), executorService);
     }
 
+    /**
+     * Enables refreshing all expired cache entries with one {@link StateRepository#getFeatureStates(java.util.Collection)}
+     * call to the delegate, instead of one {@link StateRepository#getFeatureState(Feature)} call per feature. Disabled by
+     * default. Enable it only if the delegate reads many features efficiently in one call, as
+     * {@link org.togglz.core.repository.jdbc.JDBCStateRepository} does.
+     *
+     * @param bulkRefreshEnabled {@code true} to refresh expired entries with one bulk read
+     */
+    public void setBulkRefreshEnabled(boolean bulkRefreshEnabled) {
+        this.bulkRefreshEnabled = bulkRefreshEnabled;
+    }
+
     @Override
     public FeatureState getFeatureState(Feature feature) {
         // first try to find it from the cache
@@ -132,16 +167,67 @@ public class CachingStateRepository implements StateRepository {
             if (isValidEntry(cachedState)) {
                 return cachedState.getState();
             }
-            FeatureState featureState = delegate.getFeatureState(feature);
-            storeFeatureState(feature, featureState);
-            return featureState;
+            return cachedState == null || !bulkRefreshEnabled ? loadFeatureState(feature) : reloadAllFeatureStates(feature);
         } finally {
             locks.get(feature).unlock();
         }
     }
 
+    private FeatureState loadFeatureState(Feature feature) {
+        long loadGeneration = generation;
+        FeatureState featureState = delegate.getFeatureState(feature);
+        synchronized (storeLock) {
+            if (loadGeneration == generation) {
+                storeFeatureState(feature, featureState);
+            }
+        }
+        return featureState;
+    }
+
+    private FeatureState reloadAllFeatureStates(Feature feature) {
+        synchronized (bulkReloadLock) {
+            // another thread may have reloaded everything while this one waited
+            CacheEntry cachedState = cache.get(feature.name());
+            if (isValidEntry(cachedState)) {
+                return cachedState.getState();
+            }
+
+            Map<String, Feature> features = new LinkedHashMap<>();
+            for (CacheEntry entry : cache.values()) {
+                features.put(entry.getFeature().name(), entry.getFeature());
+            }
+            features.put(feature.name(), feature);
+            if (features.size() == 1 || clock.millis() < bulkReadRetryTime) {
+                return loadFeatureState(feature);
+            }
+
+            long loadGeneration = generation;
+            Map<Feature, FeatureState> featureStates;
+            try {
+                featureStates = delegate.getFeatureStates(features.values());
+            } catch (RuntimeException e) {
+                bulkReadRetryTime = clock.millis() + ttl;
+                return loadFeatureState(feature);
+            }
+            synchronized (storeLock) {
+                if (loadGeneration == generation) {
+                    for (Feature loaded : features.values()) {
+                        if (featureStates.containsKey(loaded)) {
+                            storeFeatureState(loaded, featureStates.get(loaded));
+                        } else if (!asyncReload()) {
+                            // not readable in bulk: the next lookup loads it on its own, which reports the error.
+                            // Async lookups keep returning the cached state, as they do when a reload fails.
+                            cache.remove(loaded.name());
+                        }
+                    }
+                }
+            }
+            return featureStates.containsKey(feature) ? featureStates.get(feature) : loadFeatureState(feature);
+        }
+    }
+
     private void storeFeatureState(Feature feature, FeatureState featureState) {
-        cache.put(feature.name(), new CacheEntry(featureState != null ? featureState.copy() : null, ttl));
+        cache.put(feature.name(), new CacheEntry(feature, featureState != null ? featureState.copy() : null, ttl));
     }
 
     private boolean isValidEntry(CacheEntry entry) {
@@ -151,14 +237,20 @@ public class CachingStateRepository implements StateRepository {
     @Override
     public void setFeatureState(FeatureState featureState) {
         delegate.setFeatureState(featureState);
-        cache.remove(featureState.getFeature().name());
+        synchronized (storeLock) {
+            generation++;
+            cache.remove(featureState.getFeature().name());
+        }
     }
 
     /**
      * Clears the contents of the cache
      */
     public void clear() {
-        cache.clear();
+        synchronized (storeLock) {
+            generation++;
+            cache.clear();
+        }
     }
 
     /**
@@ -166,16 +258,23 @@ public class CachingStateRepository implements StateRepository {
      */
     private static class CacheEntry {
 
+        private final Feature feature;
+
         private final FeatureState state;
 
         private final long timestamp;
 
         private final long ttl;
 
-        public CacheEntry(FeatureState state, final long ttl) {
+        public CacheEntry(Feature feature, FeatureState state, final long ttl) {
+            this.feature = feature;
             this.state = state;
             this.timestamp = clock.millis();
             this.ttl = ttl;
+        }
+
+        public Feature getFeature() {
+            return feature;
         }
 
         public FeatureState getState() {
