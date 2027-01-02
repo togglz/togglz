@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -240,6 +241,25 @@ class CachingStateRepositoryTest {
             assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
             assertThrows(IllegalStateException.class, () -> repository.getFeatureState(DummyFeature.TEST2));
             assertTrue(repository.getFeatureState(DummyFeature.TEST3).isEnabled());
+            Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
+        }
+
+        @Test
+        void singleReadsAfterAFailedBulkReloadRunInParallel() throws Exception {
+            CachingStateRepository repository = bulkRepository(1000);
+            readAll(repository);
+            tickClock(Duration.ofMillis(1001));
+            Mockito.doThrow(new IllegalStateException("broken")).when(bulkDelegate).getFeatureStates(anyCollection());
+            CountDownLatch bothReading = new CountDownLatch(2);
+            Mockito.doAnswer(invocation -> {
+                bothReading.countDown();
+                assertTrue(bothReading.await(2, java.util.concurrent.TimeUnit.SECONDS), "the other read is blocked");
+                return invocation.callRealMethod();
+            }).when(bulkDelegate).getFeatureState(any());
+
+            CompletableFuture<FeatureState> other = CompletableFuture.supplyAsync(() -> repository.getFeatureState(DummyFeature.TEST2));
+            assertTrue(repository.getFeatureState(DummyFeature.TEST).isEnabled());
+            assertTrue(other.get(5, java.util.concurrent.TimeUnit.SECONDS).isEnabled());
             Mockito.verify(bulkDelegate, times(1)).getFeatureStates(anyCollection());
         }
 

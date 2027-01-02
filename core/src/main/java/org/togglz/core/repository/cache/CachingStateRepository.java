@@ -1,6 +1,7 @@
 package org.togglz.core.repository.cache;
 
 import java.time.Clock;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -197,33 +198,38 @@ public class CachingStateRepository implements StateRepository {
                 features.put(entry.getFeature().name(), entry.getFeature());
             }
             features.put(feature.name(), feature);
-            if (features.size() == 1 || clock.millis() < bulkReadRetryTime) {
-                return loadFeatureState(feature);
+            if (features.size() > 1 && clock.millis() >= bulkReadRetryTime) {
+                try {
+                    Map<Feature, FeatureState> featureStates = loadFeatureStates(features.values());
+                    if (featureStates.containsKey(feature)) {
+                        return featureStates.get(feature);
+                    }
+                } catch (RuntimeException e) {
+                    bulkReadRetryTime = clock.millis() + ttl;
+                }
             }
+        }
+        // outside the lock, so that single reads of different features don't wait for each other
+        return loadFeatureState(feature);
+    }
 
-            long loadGeneration = generation;
-            Map<Feature, FeatureState> featureStates;
-            try {
-                featureStates = delegate.getFeatureStates(features.values());
-            } catch (RuntimeException e) {
-                bulkReadRetryTime = clock.millis() + ttl;
-                return loadFeatureState(feature);
-            }
-            synchronized (storeLock) {
-                if (loadGeneration == generation) {
-                    for (Feature loaded : features.values()) {
-                        if (featureStates.containsKey(loaded)) {
-                            storeFeatureState(loaded, featureStates.get(loaded));
-                        } else if (!asyncReload()) {
-                            // not readable in bulk: the next lookup loads it on its own, which reports the error.
-                            // Async lookups keep returning the cached state, as they do when a reload fails.
-                            cache.remove(loaded.name());
-                        }
+    private Map<Feature, FeatureState> loadFeatureStates(Collection<Feature> features) {
+        long loadGeneration = generation;
+        Map<Feature, FeatureState> featureStates = delegate.getFeatureStates(features);
+        synchronized (storeLock) {
+            if (loadGeneration == generation) {
+                for (Feature feature : features) {
+                    if (featureStates.containsKey(feature)) {
+                        storeFeatureState(feature, featureStates.get(feature));
+                    } else if (!asyncReload()) {
+                        // not readable in bulk: the next lookup loads it on its own, which reports the error.
+                        // Async lookups keep returning the cached state, as they do when a reload fails.
+                        cache.remove(feature.name());
                     }
                 }
             }
-            return featureStates.containsKey(feature) ? featureStates.get(feature) : loadFeatureState(feature);
         }
+        return featureStates;
     }
 
     private void storeFeatureState(Feature feature, FeatureState featureState) {
