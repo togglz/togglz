@@ -129,8 +129,7 @@ public class TogglzAutoConfiguration {
             // The below wrapping only occurs if the user provided the state
             // repository manually and caching is enabled.
             if (properties.getCache().isEnabled() && !(stateRepository instanceof CachingStateRepository)) {
-                stateRepository = new CachingStateRepository(stateRepository, properties.getCache().getTimeToLive(),
-                        properties.getCache().getTimeUnit());
+                stateRepository = cachingStateRepository(stateRepository, properties.getCache());
             }
             FeatureManagerBuilder featureManagerBuilder = new FeatureManagerBuilder();
             String name = properties.getFeatureManagerName();
@@ -199,8 +198,7 @@ public class TogglzAutoConfiguration {
             // If caching is enabled wrap state repository in caching state
             // repository.
             if (properties.getCache().isEnabled()) {
-                stateRepository = new CachingStateRepository(stateRepository, properties.getCache().getTimeToLive(),
-                        properties.getCache().getTimeUnit());
+                stateRepository = cachingStateRepository(stateRepository, properties.getCache());
             }
             return stateRepository;
         }
@@ -273,5 +271,12 @@ public class TogglzAutoConfiguration {
         public HttpServletRequestHolderFilter requestHolderFilter() {
             return new HttpServletRequestHolderFilter();
         }
+    }
+
+    private static CachingStateRepository cachingStateRepository(StateRepository stateRepository, TogglzProperties.Cache cache) {
+        CachingStateRepository cachingStateRepository = new CachingStateRepository(stateRepository, cache.getTimeToLive(),
+                cache.getTimeUnit());
+        cachingStateRepository.setBulkRefreshEnabled(cache.isBulkRefreshEnabled());
+        return cachingStateRepository;
     }
 }

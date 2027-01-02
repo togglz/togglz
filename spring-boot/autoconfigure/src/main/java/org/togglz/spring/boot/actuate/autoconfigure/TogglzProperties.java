@@ -275,6 +275,12 @@ public class TogglzProperties {
 		 */
 		private TimeUnit timeUnit = TimeUnit.MILLISECONDS;
 
+		/**
+		 * Refresh all expired cache entries with one bulk read instead of one read per feature.
+		 * Only enable it if the state repository supports efficient bulk reads, such as the JDBC repository.
+		 */
+		private boolean bulkRefreshEnabled = false;
+
 		public boolean isEnabled() {
 			return enabled;
 		}
@@ -302,6 +308,14 @@ public class TogglzProperties {
 
 		public void setTimeUnit(TimeUnit timeUnit) {
 			this.timeUnit = timeUnit;
+		}
+
+		public boolean isBulkRefreshEnabled() {
+			return bulkRefreshEnabled;
+		}
+
+		public void setBulkRefreshEnabled(boolean bulkRefreshEnabled) {
+			this.bulkRefreshEnabled = bulkRefreshEnabled;
 		}
 	}
 
